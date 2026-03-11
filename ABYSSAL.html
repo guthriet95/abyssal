@@ -1,0 +1,623 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>ABYSSAL — A Brutal Platformer</title>
+<style>
+  * { margin:0;padding:0;box-sizing:border-box; }
+  body { background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh;font-family:'Courier New',monospace;overflow:hidden; }
+  #ui { color:#c0a0ff;font-size:13px;letter-spacing:2px;text-transform:uppercase;margin-bottom:8px;display:flex;gap:32px; }
+  #canvas { border:1px solid #3a2060;box-shadow:0 0 40px #5010a0aa,0 0 80px #30006060;display:block; }
+  #info { color:#604080;font-size:11px;letter-spacing:1px;margin-top:8px; }
+</style>
+</head>
+<body>
+<div id="ui">
+  <span>DEATHS: <span id="deaths">0</span></span>
+  <span>ABYSSAL</span>
+  <span>LEVEL: <span id="level">—</span></span>
+</div>
+<canvas id="canvas" width="800" height="520"></canvas>
+<div id="info">WASD/ARROWS — MOVE &nbsp;|&nbsp; SPACE/W/UP — JUMP &nbsp;|&nbsp; DOUBLE JUMP &nbsp;|&nbsp; WALL JUMP</div>
+<script>
+const canvas=document.getElementById('canvas'),ctx=canvas.getContext('2d'),W=800,H=520;
+let deaths=0,currentLevel=0;
+const deathsEl=document.getElementById('deaths'),levelEl=document.getElementById('level');
+
+// ═══════════════════════════════════════════════════════════════
+//  AUDIO  — deferred until first user gesture (fixes autoplay block)
+// ═══════════════════════════════════════════════════════════════
+let audioCtx=null,musicNodes=[],currentTrackName=null,pendingTrack=null,audioReady=false;
+
+function ensureAudio(){
+  if(audioCtx) return true;
+  try{
+    audioCtx=new(window.AudioContext||window.webkitAudioContext)();
+    audioReady=true;
+    if(pendingTrack){ playTrack(pendingTrack); pendingTrack=null; }
+    return true;
+  }catch(e){ return false; }
+}
+
+function stopMusic(){
+  musicNodes.forEach(n=>{try{n.stop();}catch(e){}});
+  musicNodes=[];currentTrackName=null;
+}
+
+function scheduleNote(ac,mg,freq,t,dur,wave,vol){
+  if(freq<=0)return;
+  const o=ac.createOscillator(),e=ac.createGain();
+  o.type=wave;o.frequency.setValueAtTime(freq,t);
+  e.gain.setValueAtTime(0,t);
+  e.gain.linearRampToValueAtTime(vol,t+0.005);
+  e.gain.setValueAtTime(vol,t+dur*0.72);
+  e.gain.linearRampToValueAtTime(0,t+dur*0.96);
+  o.connect(e);e.connect(mg);o.start(t);o.stop(t+dur);
+  musicNodes.push(o);
+}
+
+function loopPattern(ac,mg,pat,bpm,wave,vol){
+  const bl=60/bpm;
+  function go(){
+    if(!musicNodes.length)return;
+    let t=ac.currentTime+0.03,beats=0;
+    pat.forEach(n=>{scheduleNote(ac,mg,n.f,t,n.d*bl*0.93,wave,vol);t+=n.d*bl;beats+=n.d;});
+    const tid=setTimeout(go,Math.max((beats*bl-0.08)*1000,50));
+    musicNodes.push({stop:()=>clearTimeout(tid)});
+  }
+  go();
+}
+
+const N=(name,oct)=>{
+  const ns=['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+  return 440*Math.pow(2,(ns.indexOf(name)-9+(oct-4)*12)/12);
+};
+
+const TRACKS={
+  title(ac,mg){
+    const b=84;
+    loopPattern(ac,mg,[
+      {f:N('A',4),d:1},{f:N('C',5),d:1},{f:N('E',5),d:1},{f:N('A',5),d:1},
+      {f:N('G',5),d:1},{f:N('E',5),d:1},{f:N('C',5),d:1},{f:N('A',4),d:1},
+      {f:N('F',4),d:1},{f:N('A',4),d:1},{f:N('C',5),d:1},{f:N('F',5),d:1},
+      {f:N('E',5),d:2},{f:0,d:1},{f:N('D',5),d:1},{f:N('E',5),d:2},{f:N('C',5),d:2},
+    ],b,'triangle',0.21);
+    loopPattern(ac,mg,[
+      {f:N('A',2),d:4},{f:N('F',2),d:4},{f:N('G',2),d:4},{f:N('A',2),d:4},
+    ],b,'sine',0.14);
+    loopPattern(ac,mg,[
+      {f:N('A',3),d:2},{f:N('E',3),d:2},{f:N('F',3),d:2},{f:N('C',3),d:2},
+      {f:N('G',3),d:2},{f:N('D',3),d:2},{f:N('A',3),d:4},
+    ],b,'sawtooth',0.05);
+  },
+  // Level track A — bouncy major
+  trackA(ac,mg){
+    const b=152;
+    loopPattern(ac,mg,[
+      {f:N('E',5),d:.5},{f:N('E',5),d:.5},{f:N('G',5),d:.5},{f:N('A',5),d:.5},
+      {f:N('G',5),d:.5},{f:N('E',5),d:.5},{f:N('D',5),d:.5},{f:N('E',5),d:.5},
+      {f:N('C',5),d:.5},{f:N('C',5),d:.5},{f:N('E',5),d:.5},{f:N('G',5),d:.5},
+      {f:N('A',5),d:1},{f:0,d:.5},{f:N('B',4),d:.5},
+      {f:N('C',5),d:.5},{f:N('D',5),d:.5},{f:N('E',5),d:.5},{f:N('F',5),d:.5},
+      {f:N('E',5),d:.5},{f:N('D',5),d:.5},{f:N('C',5),d:.5},{f:N('B',4),d:.5},
+      {f:N('A',4),d:.5},{f:N('B',4),d:.5},{f:N('C',5),d:.5},{f:N('D',5),d:.5},
+      {f:N('E',5),d:2},{f:0,d:2},
+    ],b,'square',0.18);
+    loopPattern(ac,mg,[
+      {f:N('A',2),d:1},{f:0,d:.5},{f:N('A',2),d:.5},{f:N('G',2),d:1},{f:0,d:.5},{f:N('G',2),d:.5},
+      {f:N('F',2),d:1},{f:0,d:.5},{f:N('F',2),d:.5},{f:N('E',2),d:1},{f:0,d:1},
+      {f:N('A',2),d:1},{f:0,d:.5},{f:N('A',2),d:.5},{f:N('G',2),d:1},{f:0,d:.5},{f:N('G',2),d:.5},
+      {f:N('C',3),d:1},{f:0,d:.5},{f:N('C',3),d:.5},{f:N('E',2),d:2},{f:0,d:2},
+    ],b,'square',0.13);
+    loopPattern(ac,mg,[
+      {f:N('A',1),d:1},{f:0,d:1},{f:N('A',1),d:.5},{f:N('A',1),d:.5},{f:0,d:1},
+      {f:N('A',1),d:1},{f:0,d:1},{f:N('A',1),d:.5},{f:N('A',1),d:.5},{f:0,d:1},
+      {f:N('A',1),d:1},{f:0,d:1},{f:N('A',1),d:.5},{f:N('A',1),d:.5},{f:0,d:1},
+      {f:N('A',1),d:1},{f:0,d:3},
+    ],b,'square',0.07);
+  },
+  // Level track B — tense driving minor
+  trackB(ac,mg){
+    const b=176;
+    loopPattern(ac,mg,[
+      {f:N('A',5),d:.5},{f:N('G',5),d:.5},{f:N('F',5),d:.5},{f:N('E',5),d:.5},
+      {f:N('D',5),d:.5},{f:N('C',5),d:.5},{f:N('B',4),d:1},
+      {f:N('C',5),d:.5},{f:N('D',5),d:.5},{f:N('E',5),d:.5},{f:N('F',5),d:.5},{f:N('G',5),d:2},
+      {f:N('F',5),d:.5},{f:N('E',5),d:.5},{f:N('D',5),d:.5},{f:N('C',5),d:.5},
+      {f:N('B',4),d:.5},{f:N('A',4),d:.5},{f:N('G#',4),d:1},
+      {f:N('A',4),d:.5},{f:N('B',4),d:.5},{f:N('C',5),d:.5},{f:N('D',5),d:.5},{f:N('E',5),d:2},
+    ],b,'square',0.17);
+    loopPattern(ac,mg,[
+      {f:N('A',2),d:.5},{f:0,d:.5},{f:N('A',2),d:.5},{f:0,d:.5},
+      {f:N('G',2),d:.5},{f:0,d:.5},{f:N('G',2),d:.5},{f:0,d:.5},
+      {f:N('F',2),d:.5},{f:0,d:.5},{f:N('F',2),d:.5},{f:0,d:.5},
+      {f:N('E',2),d:.5},{f:0,d:.5},{f:N('E',2),d:.5},{f:0,d:.5},
+      {f:N('A',2),d:.5},{f:0,d:.5},{f:N('A',2),d:.5},{f:0,d:.5},
+      {f:N('G',2),d:.5},{f:0,d:.5},{f:N('G',2),d:.5},{f:0,d:.5},
+      {f:N('C',3),d:.5},{f:0,d:.5},{f:N('C',3),d:.5},{f:0,d:.5},
+      {f:N('E',2),d:1},{f:0,d:1},
+    ],b,'square',0.14);
+    loopPattern(ac,mg,[
+      {f:N('E',4),d:1},{f:N('D',4),d:1},{f:N('C',4),d:1},{f:N('B',3),d:1},
+      {f:N('C',4),d:1},{f:N('D',4),d:1},{f:N('B',3),d:1},{f:N('A',3),d:1},
+      {f:N('G#',3),d:1},{f:N('A',3),d:1},{f:N('B',3),d:1},{f:N('C',4),d:1},
+      {f:N('D',4),d:2},{f:N('E',4),d:2},
+    ],b,'triangle',0.10);
+  },
+  // Level track C — dark dissonant chaos
+  trackC(ac,mg){
+    const b=196;
+    loopPattern(ac,mg,[
+      {f:N('A',5),d:.25},{f:N('A#',5),d:.25},{f:N('A',5),d:.25},{f:0,d:.25},
+      {f:N('G',5),d:.25},{f:N('G#',5),d:.25},{f:N('G',5),d:.25},{f:0,d:.25},
+      {f:N('F',5),d:.5},{f:N('E',5),d:.5},{f:N('D#',5),d:1},
+      {f:N('D',5),d:.25},{f:N('D#',5),d:.25},{f:N('D',5),d:.25},{f:0,d:.25},
+      {f:N('C',5),d:.25},{f:N('C#',5),d:.25},{f:N('C',5),d:.25},{f:0,d:.25},
+      {f:N('B',4),d:.5},{f:N('A#',4),d:.5},{f:N('A',4),d:1},
+      {f:N('G#',4),d:.5},{f:N('A',4),d:.5},{f:N('A#',4),d:.5},{f:N('B',4),d:.5},
+      {f:N('C',5),d:1},{f:0,d:1},
+    ],b,'sawtooth',0.15);
+    loopPattern(ac,mg,[
+      {f:N('A',1),d:.25},{f:0,d:.25},{f:N('A',1),d:.25},{f:N('A#',1),d:.25},
+      {f:N('A',1),d:.25},{f:0,d:.25},{f:N('G',1),d:.5},
+      {f:N('G#',1),d:.25},{f:0,d:.25},{f:N('G#',1),d:.25},{f:N('A',1),d:.25},
+      {f:N('G#',1),d:.25},{f:0,d:.25},{f:N('F#',1),d:.5},
+      {f:N('A',1),d:.25},{f:0,d:.25},{f:N('A',1),d:.5},{f:0,d:1},
+      {f:N('G',1),d:.25},{f:0,d:.25},{f:N('G',1),d:.5},{f:0,d:1},
+      {f:N('F',1),d:.5},{f:N('G',1),d:.5},{f:N('A',1),d:1},{f:N('E',1),d:2},
+    ],b,'square',0.16);
+    loopPattern(ac,mg,[
+      {f:N('A',3),d:.25},{f:N('C',4),d:.25},{f:N('E',4),d:.25},{f:N('G',4),d:.25},
+      {f:N('A',4),d:.25},{f:N('G',4),d:.25},{f:N('E',4),d:.25},{f:N('C',4),d:.25},
+      {f:N('G#',3),d:.25},{f:N('B',3),d:.25},{f:N('D#',4),d:.25},{f:N('F#',4),d:.25},
+      {f:N('G#',4),d:.25},{f:N('F#',4),d:.25},{f:N('D#',4),d:.25},{f:N('B',3),d:.25},
+      {f:N('A',3),d:.25},{f:N('C',4),d:.25},{f:N('E',4),d:.25},{f:N('A',4),d:.25},
+      {f:N('C',5),d:.25},{f:N('A',4),d:.25},{f:N('E',4),d:.25},{f:N('C',4),d:.25},
+      {f:N('D',4),d:.25},{f:N('F',4),d:.25},{f:N('A',4),d:.25},{f:N('C',5),d:.25},
+      {f:N('E',5),d:.5},{f:0,d:.25},{f:N('E',5),d:.25},
+    ],b,'square',0.08);
+  },
+};
+
+// Track assignment per level index (cycles through A/B/C, title is separate)
+const LEVEL_TRACKS=['trackA','trackA','trackB','trackB','trackB','trackC','trackC','trackC','trackC','trackC'];
+
+function playTrack(name){
+  if(!audioReady){ pendingTrack=name; return; }
+  if(currentTrackName===name) return;
+  stopMusic();
+  currentTrackName=name;
+  const ac=audioCtx;
+  if(ac.state==='suspended') ac.resume();
+  const mg=ac.createGain();
+  mg.gain.setValueAtTime(0,ac.currentTime);
+  mg.gain.linearRampToValueAtTime(0.65,ac.currentTime+1.1);
+  mg.connect(ac.destination);
+  musicNodes.push({stop:()=>{try{mg.gain.cancelScheduledValues(ac.currentTime);mg.gain.linearRampToValueAtTime(0,ac.currentTime+0.4);}catch(e){}}});
+  if(TRACKS[name]) TRACKS[name](ac,mg);
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  PHYSICS
+// ═══════════════════════════════════════════════════════════════
+const GRAV=0.54,JF=-12.5,WJVX=7.5,WJVY=-11.5,MAXFALL=18,SPD=4.2,FRIC=0.82;
+
+// ═══════════════════════════════════════════════════════════════
+//  PARTICLES
+// ═══════════════════════════════════════════════════════════════
+const parts=[];
+function spawnP(x,y,col,n,spd=4){for(let i=0;i<n;i++){const a=Math.random()*Math.PI*2,s=(0.3+Math.random()*0.7)*spd;parts.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s-2,life:1,dec:.025+Math.random()*.03,r:2+Math.random()*3,col});}}
+function updP(){for(let i=parts.length-1;i>=0;i--){const p=parts[i];p.x+=p.vx;p.y+=p.vy;p.vy+=.15;p.life-=p.dec;if(p.life<=0)parts.splice(i,1);}}
+function drwP(){parts.forEach(p=>{ctx.globalAlpha=p.life;ctx.fillStyle=p.col;ctx.beginPath();ctx.arc(p.x,p.y,p.r*p.life,0,Math.PI*2);ctx.fill();});ctx.globalAlpha=1;}
+
+// ═══════════════════════════════════════════════════════════════
+//  CAMERA
+// ═══════════════════════════════════════════════════════════════
+const cam={x:0,y:0};
+function updCam(p){cam.x+=(p.x+p.w/2-W/2-cam.x)*.1;cam.y+=(p.y+p.h/2-H/2-cam.y)*.1;}
+
+// ═══════════════════════════════════════════════════════════════
+//  LEVELS  (10 total, escalating difficulty)
+// ═══════════════════════════════════════════════════════════════
+// shorthand builders
+const S=(x,y,w,h)=>({x,y,w,h,type:'solid'});
+const C=(x,y,w,h)=>({x,y,w,h,type:'crumble'});
+const B=(x,y,w,h)=>({x,y,w,h,type:'bounce'});
+const M=(x,y,w,h,r,sp,mx=1,my=0)=>({x,y,w,h,type:'move',mx,my,range:r,speed:sp,t:0});
+const SP=(x,y,n)=>({x,y,count:n});
+const EN=(x,y,r,sp)=>({x,y,range:r,speed:sp});
+
+function makeLevels(){return[
+// ─── LEVEL 1 — Tutorial ──────────────────────────────────────────────────
+{name:'THE FIRST STEP',bg:['#0a0015','#150030'],start:{x:50,y:400},goal:{x:1700,y:120},
+ platforms:[S(0,430,200,20),S(250,400,90,20),C(390,370,80,20),S(520,340,70,20),
+            S(630,300,100,20),B(790,270,60,20),S(890,200,90,20),C(1030,220,60,20),
+            S(1110,185,120,20),M(1280,215,50,20,120,1.2),S(1410,165,80,20),
+            C(1530,135,60,20),S(1630,105,80,20),S(1760,85,120,20),
+            S(740,200,20,80),S(870,200,20,80)],
+ spikes:[SP(200,425,2),SP(645,295,2),SP(1125,180,2)],
+ enemies:[EN(640,275,80,1.2),EN(1120,160,90,1.6)]},
+// ─── LEVEL 2 — Crumble Rush ───────────────────────────────────────────────
+{name:'CRUMBLE RUSH',bg:['#001020','#002040'],start:{x:40,y:460},goal:{x:1950,y:60},
+ platforms:[S(0,490,110,20),C(160,460,65,20),C(275,430,65,20),C(390,400,65,20),
+            S(480,370,80,20),S(480,200,20,180),S(610,400,20,180),S(650,335,100,20),
+            B(800,295,60,20),M(900,225,80,20,150,1.5),C(1090,205,60,20),
+            S(1190,175,80,20),S(1190,0,20,180),S(1315,0,20,180),
+            S(1360,145,100,20),M(1500,115,60,20,85,1.4,0,1),
+            S(1610,105,80,20),C(1730,80,60,20),S(1830,55,120,20),
+            C(1960,30,80,20),S(2060,60,100,20)],
+ spikes:[SP(115,485,3),SP(500,365,2),SP(665,330,2),SP(1205,170,2),SP(1630,100,2)],
+ enemies:[EN(660,310,90,1.6),EN(1205,150,80,2.0),EN(1835,30,90,2.2)]},
+// ─── LEVEL 3 — Wall City ──────────────────────────────────────────────────
+{name:'WALL CITY',bg:['#001510','#002520'],start:{x:40,y:450},goal:{x:2000,y:40},
+ platforms:[S(0,480,100,20),S(150,450,20,80),S(250,450,20,80),S(270,400,80,20),
+            S(420,400,20,80),S(520,400,20,80),S(540,350,80,20),
+            S(680,350,20,90),S(790,350,20,90),M(810,310,80,20,130,1.6),
+            C(1000,280,60,20),S(1090,250,20,80),S(1200,250,20,80),
+            S(1220,210,80,20),S(1360,210,20,80),S(1470,210,20,80),
+            M(1490,170,70,20,100,1.8,0,1),S(1620,155,90,20),
+            S(1770,120,20,80),S(1880,120,20,80),S(1900,80,120,20)],
+ spikes:[SP(100,475,3),SP(280,395,2),SP(550,345,2),SP(1225,205,2),SP(1640,150,2)],
+ enemies:[EN(280,375,75,1.6),EN(550,325,70,1.8),EN(1225,185,75,2.2),EN(1640,130,80,2.5)]},
+// ─── LEVEL 4 — Moving Madness ─────────────────────────────────────────────
+{name:'MOVING MADNESS',bg:['#100800','#201500'],start:{x:40,y:440},goal:{x:2100,y:30},
+ platforms:[S(0,470,90,20),M(140,440,60,20,100,1.8),M(300,410,60,20,120,2.0,0,1),
+            M(460,370,60,20,110,1.9),S(560,340,20,80),S(680,340,20,80),
+            M(700,300,70,20,130,2.2),M(880,270,60,20,90,2.4,0,1),
+            C(1000,240,55,20),M(1110,210,70,20,160,2.5),
+            S(1330,180,20,80),S(1440,180,20,80),M(1460,145,65,20,100,2.6,0,1),
+            M(1610,120,60,20,140,2.8),S(1810,100,20,80),S(1920,100,20,80),
+            M(1940,65,90,20,120,3.0),S(2090,40,120,20)],
+ spikes:[SP(90,465,3),SP(700,295,2),SP(1005,235,2),SP(1465,140,2)],
+ enemies:[EN(700,275,80,2.0),EN(1115,185,80,2.4),EN(1945,40,90,3.0)]},
+// ─── LEVEL 5 — The Spike Maze ─────────────────────────────────────────────
+{name:'SPIKE MAZE',bg:['#150005','#250010'],start:{x:40,y:450},goal:{x:2200,y:20},
+ platforms:[S(0,480,80,20),C(120,450,50,20),S(220,420,60,20),C(330,390,50,20),
+            S(430,360,60,20),B(540,330,55,20),S(640,265,70,20),
+            S(640,100,20,170),S(760,100,20,170),
+            C(780,235,55,20),M(890,205,60,20,140,2.2),
+            C(1090,175,50,20),S(1190,145,70,20),
+            S(1190,0,20,150),S(1320,0,20,150),
+            M(1340,120,55,20,100,2.5,0,1),C(1455,95,50,20),
+            S(1555,70,70,20),S(1555,0,20,75),S(1680,0,20,75),
+            M(1700,45,60,20,120,3.0),C(1870,25,50,20),
+            S(1970,40,80,20),M(2100,15,100,20,100,3.2),S(2250,0,120,20)],
+ spikes:[SP(80,475,3),SP(340,385,3),SP(555,325,2),SP(655,260,2),
+         SP(795,230,2),SP(1095,170,3),SP(1460,90,2),SP(1875,20,3)],
+ enemies:[EN(650,240,65,2.0),EN(1195,120,70,2.6),EN(1560,45,65,3.0),EN(1975,15,80,3.2)]},
+// ─── LEVEL 6 — Gauntlet Reborn ────────────────────────────────────────────
+{name:'GAUNTLET REBORN',bg:['#080018','#120030'],start:{x:40,y:460},goal:{x:2300,y:10},
+ platforms:[S(0,490,80,20),M(110,460,50,20,80,2.0),C(220,430,50,20),
+            M(330,395,50,20,90,2.2,0,1),C(440,360,50,20),B(550,325,55,20),
+            S(650,260,20,80),S(760,260,20,80),M(780,225,65,20,150,2.6),
+            C(990,195,50,20),M(1090,160,55,20,110,2.8,0,1),
+            S(1205,130,70,20),S(1205,0,20,135),S(1335,0,20,135),
+            M(1355,100,55,20,130,3.0),C(1545,75,45,20),
+            S(1645,50,70,20),S(1645,0,20,55),S(1775,0,20,55),
+            M(1795,25,55,20,110,3.2),M(1960,10,60,20,100,3.4,0,1),
+            C(2085,0,50,20),S(2185,15,80,20),M(2320,0,100,20,120,3.6),S(2470,0,120,20)],
+ spikes:[SP(80,485,3),SP(555,320,3),SP(660,255,2),SP(995,190,3),SP(1550,70,3),SP(2090,0,3)],
+ enemies:[EN(660,235,65,2.4),EN(1210,105,65,2.8),EN(1650,25,60,3.2),EN(2190,0,70,3.6)]},
+// ─── LEVEL 7 — Falling Towers ─────────────────────────────────────────────
+{name:'FALLING TOWERS',bg:['#100010','#200020'],start:{x:40,y:450},goal:{x:2400,y:0},
+ platforms:[S(0,480,70,20),C(100,450,45,20),C(195,420,45,20),C(290,385,45,20),
+            B(385,350,50,20),S(480,285,20,80),S(590,285,20,80),
+            M(610,250,55,20,140,2.8),C(810,220,45,20),
+            M(910,185,50,20,100,3.0,0,1),C(1020,155,45,20),
+            S(1120,125,70,20),S(1120,0,20,130),S(1250,0,20,130),
+            M(1270,95,50,20,120,3.2),C(1430,70,45,20),
+            S(1530,40,70,20),S(1530,0,20,45),S(1660,0,20,45),
+            M(1680,15,50,20,130,3.4),C(1840,0,45,20),
+            M(1940,0,55,20,110,3.6,0,1),C(2060,0,45,20),
+            S(2160,10,80,20),M(2300,0,100,20,130,3.8),S(2450,0,120,20)],
+ spikes:[SP(70,475,3),SP(300,380,3),SP(395,345,2),SP(495,280,2),SP(815,215,3),SP(1435,65,3),SP(1845,0,3)],
+ enemies:[EN(490,260,65,2.6),EN(1125,100,60,3.0),EN(1535,15,60,3.4),EN(2165,0,70,3.8)]},
+// ─── LEVEL 8 — No Safe Ground ─────────────────────────────────────────────
+{name:'NO SAFE GROUND',bg:['#0a0a00','#1a1a00'],start:{x:40,y:440},goal:{x:2500,y:0},
+ platforms:[S(0,470,60,20),M(80,440,45,20,70,2.8),C(175,410,40,20),
+            M(265,375,45,20,80,3.0,0,1),C(360,340,40,20),M(450,300,45,20,90,3.2),
+            B(550,260,50,20),S(650,195,20,80),S(760,195,20,80),
+            M(780,160,50,20,120,3.4),C(940,130,40,20),
+            M(1040,100,45,20,100,3.6,0,1),C(1145,70,40,20),
+            S(1245,45,65,20),S(1245,0,20,50),S(1375,0,20,50),
+            M(1395,20,50,20,110,3.8),C(1555,5,40,20),
+            M(1655,0,50,20,100,4.0),C(1815,0,40,20),
+            M(1915,0,50,20,110,4.2,0,1),C(2075,0,40,20),
+            S(2175,0,75,20),M(2310,0,90,20,120,4.4),S(2450,0,100,20),
+            M(2600,0,100,20,130,4.6),S(2750,0,120,20)],
+ spikes:[SP(60,465,3),SP(365,335,3),SP(555,255,3),SP(655,190,2),SP(945,125,3),SP(1150,65,3),SP(1560,0,3)],
+ enemies:[EN(655,170,60,3.0),EN(1250,20,55,3.4),EN(1660,0,55,3.8),EN(2180,0,65,4.2)]},
+// ─── LEVEL 9 — The Nightmare ──────────────────────────────────────────────
+{name:'THE NIGHTMARE',bg:['#0f0005','#1e000a'],start:{x:30,y:440},goal:{x:2700,y:0},
+ platforms:[S(0,470,55,20),C(70,440,40,20),M(155,405,40,20,65,3.2),
+            C(250,370,40,20),M(340,330,40,20,75,3.4,0,1),C(435,295,40,20),
+            B(525,260,45,20),S(620,195,20,85),S(730,195,20,85),
+            M(750,158,45,20,130,3.6),C(940,128,38,20),
+            M(1035,95,42,20,105,3.8,0,1),C(1138,65,38,20),
+            S(1235,38,62,20),S(1235,0,20,43),S(1365,0,20,43),
+            M(1385,12,45,20,115,4.0),C(1545,0,38,20),
+            M(1643,0,45,20,105,4.2),C(1800,0,38,20),
+            M(1898,0,45,20,115,4.4,0,1),C(2058,0,38,20),
+            M(2155,0,45,20,120,4.6),C(2310,0,38,20),
+            S(2405,0,70,20),M(2535,0,85,20,125,4.8),S(2670,0,110,20),
+            M(2830,0,100,20,130,5.0,0,1),S(2980,0,120,20)],
+ spikes:[SP(55,465,3),SP(260,365,3),SP(440,290,3),SP(530,255,2),SP(630,190,3),SP(945,123,3),SP(1143,60,3),SP(1550,0,3)],
+ enemies:[EN(630,170,55,3.2),EN(1240,13,55,3.8),EN(1648,0,50,4.2),EN(2160,0,55,4.6),EN(2410,0,60,5.0)]},
+// ─── LEVEL 10 — THE ABYSS ─────────────────────────────────────────────────
+{name:'THE ABYSS',bg:['#080000','#140000'],start:{x:30,y:440},goal:{x:3000,y:0},
+ platforms:[S(0,470,50,20),M(60,440,38,20,60,3.5),C(145,405,35,20),
+            M(228,368,38,20,70,3.8,0,1),C(316,330,35,20),M(400,290,38,20,80,4.0),
+            C(487,255,35,20),B(570,218,42,20),
+            S(660,152,20,88),S(770,152,20,88),
+            M(790,118,42,20,130,4.2),C(980,88,35,20),
+            M(1075,58,40,20,110,4.4,0,1),C(1175,28,35,20),
+            S(1268,4,58,20),S(1268,0,20,9),S(1398,0,20,9),
+            M(1418,0,40,20,120,4.6),C(1578,0,35,20),
+            M(1673,0,40,20,110,4.8),C(1830,0,35,20),
+            M(1924,0,40,20,120,5.0,0,1),C(2084,0,35,20),
+            M(2178,0,40,20,125,5.2),C(2338,0,35,20),
+            M(2432,0,40,20,130,5.4,0,1),C(2592,0,35,20),
+            S(2685,0,65,20),M(2810,0,80,20,130,5.6),S(2940,0,100,20),
+            M(3090,0,100,20,140,5.8,0,1),S(3240,0,120,20)],
+ spikes:[SP(50,465,3),SP(325,325,3),SP(492,250,3),SP(575,213,3),SP(670,147,3),
+         SP(985,83,3),SP(1180,23,3),SP(1583,0,3),SP(1835,0,3)],
+ enemies:[EN(670,127,55,3.5),EN(1273,0,50,4.2),EN(1678,0,50,4.8),
+          EN(2183,0,55,5.2),EN(2690,0,55,5.6),EN(2945,0,60,6.0)]},
+];}
+
+// ═══════════════════════════════════════════════════════════════
+//  GAME STATE
+// ═══════════════════════════════════════════════════════════════
+let levels,level,player,enemies,crumbles;
+let gameState='title';
+let stateTimer=0,screenShake=0,titleAnim=0;
+
+// ─── INPUT ─────────────────────────────────────────────────────
+const keys={};
+let titleMusicStarted=false;
+document.addEventListener('keydown',e=>{
+  const was=keys[e.code]; keys[e.code]=true;
+  if(gameState==='title'&&!was){
+    if(!audioReady){
+      // First keypress ever: unlock audio + play title music. Stay on title screen.
+      ensureAudio();
+      playTrack('title');
+      titleMusicStarted=true;
+    } else {
+      // Audio already unlocked (title music playing): now start the game
+      startGame();
+    }
+    return;
+  }
+  if(['Space','ArrowUp','KeyW'].includes(e.code)){if(player)player.jumpBuffer=10;e.preventDefault();}
+  if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.code))e.preventDefault();
+});
+document.addEventListener('keyup',e=>{keys[e.code]=false;});
+const isL=()=>keys['ArrowLeft']||keys['KeyA'];
+const isR=()=>keys['ArrowRight']||keys['KeyD'];
+
+function startGame(){
+  initLevel(0);
+}
+
+function initLevel(idx){
+  if(!levels)levels=makeLevels();
+  currentLevel=idx; levelEl.textContent=idx+1;
+  level=JSON.parse(JSON.stringify(levels[idx]));
+  crumbles={};
+  level.platforms.forEach((p,i)=>{if(p.type==='crumble')crumbles[i]={state:'solid',timer:0,vy:0};});
+  player={x:level.start.x,y:level.start.y,w:18,h:24,vx:0,vy:0,onGround:false,onWall:0,jumpsLeft:2,dead:false,coyote:0,jumpBuffer:0,trail:[]};
+  enemies=level.enemies.map(e=>{
+    let best=null;
+    levels[idx].platforms.forEach(p=>{
+      if((p.type==='solid'||p.type==='crumble')&&e.x>=p.x-10&&e.x<=p.x+p.w+10)
+        if(!best||p.y<best.y)best=p;
+    });
+    return{x:e.x,startX:e.x,range:e.range,speed:e.speed,dir:1,w:18,h:20,y:best?best.y-20:level.start.y-20};
+  });
+  cam.x=player.x-W/2; cam.y=player.y-H/2;
+  parts.length=0; gameState='playing';
+  playTrack(LEVEL_TRACKS[Math.min(idx,LEVEL_TRACKS.length-1)]);
+}
+
+// ─── COLLISION ─────────────────────────────────────────────────
+const OVR=(ax,ay,aw,ah,bx,by,bw,bh)=>ax<bx+bw&&ax+aw>bx&&ay<by+bh&&ay+ah>by;
+function getPlatActive(i,pl){if(pl.type==='crumble'){const c=crumbles[i];return c&&c.state!=='fallen';}return true;}
+function trigCrumble(i){const pl=level.platforms[i];if(pl&&pl.type==='crumble'){const c=crumbles[i];if(c&&c.state==='solid'){c.state='shaking';c.timer=50;}}}
+function resolveP(p,plats){
+  p.onGround=false;p.onWall=0;
+  p.x+=p.vx;
+  plats.forEach((pl,i)=>{if(!getPlatActive(i,pl))return;if(OVR(p.x,p.y,p.w,p.h,pl.x,pl.y,pl.w,pl.h)){if(p.vx>0){p.x=pl.x-p.w;p.onWall=1;}else{p.x=pl.x+pl.w;p.onWall=-1;}p.vx=0;}});
+  p.y+=p.vy;
+  plats.forEach((pl,i)=>{
+    if(!getPlatActive(i,pl))return;
+    if(!OVR(p.x,p.y,p.w,p.h,pl.x,pl.y,pl.w,pl.h))return;
+    // determine which face we hit: compare overlap depths
+    const overlapBottom=pl.y+pl.h-p.y; // platform bottom into player top
+    const overlapTop=p.y+p.h-pl.y;     // player bottom into platform top
+    if(p.vy>=0||overlapTop<overlapBottom){
+      // landing on top (or platform rising into us from below)
+      p.y=pl.y-p.h;p.vy=0;p.onGround=true;p.jumpsLeft=2;p.coyote=8;
+      trigCrumble(i);
+      if(pl.type==='bounce'){p.vy=JF*1.55;p.jumpsLeft=2;spawnP(p.x+p.w/2,p.y+p.h,'#a0ffa0',12,5);}
+    } else {
+      // hitting the underside
+      p.y=pl.y+pl.h;p.vy=0;
+    }
+  });
+}
+
+// ─── UPDATE ────────────────────────────────────────────────────
+function update(){
+  if(gameState==='title'){titleAnim++;return;}
+  if(gameState==='dead'||gameState==='win'||gameState==='complete'){
+    stateTimer--;
+    if(stateTimer<=0){
+      if(gameState==='dead')initLevel(currentLevel);
+      else if(gameState==='win'){
+        if(currentLevel+1<levels.length)initLevel(currentLevel+1);
+        else{gameState='complete';stateTimer=9999;stopMusic();}
+      }
+    }
+    updP();return;
+  }
+  screenShake*=.84;
+  // move platforms — track prev position to carry the player
+  level.platforms.forEach((pl,i)=>{
+    if(pl.type==='move'){
+      pl.prevX=pl.x; pl.prevY=pl.y;
+      pl.t+=.016*pl.speed;
+      if(pl.mx)pl.x=levels[currentLevel].platforms[i].x+Math.sin(pl.t)*pl.range;
+      if(pl.my)pl.y=levels[currentLevel].platforms[i].y+Math.sin(pl.t)*pl.range;
+      // carry the player if they're standing on this platform
+      const p=player;
+      if(!p.dead&&pl.my){
+        const wasOnTop=p.y+p.h<=pl.prevY+2&&p.y+p.h>=pl.prevY-8&&p.x+p.w>pl.x&&p.x<pl.x+pl.w;
+        if(wasOnTop){ p.y+=pl.y-pl.prevY; }
+      }
+    }
+  });
+  // crumble
+  Object.entries(crumbles).forEach(([i,c])=>{
+    if(c.state==='shaking'){c.timer--;if(c.timer<=0){c.state='falling';c.vy=0;}}
+    if(c.state==='falling'){c.vy+=.8;level.platforms[i].y+=c.vy;if(level.platforms[i].y>H+400)c.state='fallen';}
+  });
+  const p=player; if(p.dead)return;
+  if(p.coyote>0)p.coyote--;if(p.jumpBuffer>0)p.jumpBuffer--;
+  if(isL())p.vx-=1.2; if(isR())p.vx+=1.2;
+  if(!isL()&&!isR())p.vx*=FRIC;
+  p.vx=Math.max(-SPD,Math.min(SPD,p.vx));
+  p.vy+=GRAV; if(p.vy>MAXFALL)p.vy=MAXFALL;
+  if(p.onGround)p.coyote=8;
+  if(p.jumpBuffer>0){
+    if(p.onWall!==0&&!p.onGround){p.vy=WJVY;p.vx=-p.onWall*WJVX;p.jumpBuffer=0;p.jumpsLeft=1;spawnP(p.x+p.w/2,p.y+p.h/2,'#80c0ff',10,4);}
+    else if(p.coyote>0||p.jumpsLeft>0){p.vy=JF;if(p.coyote>0)p.coyote=0;else p.jumpsLeft--;p.jumpBuffer=0;spawnP(p.x+p.w/2,p.y+p.h,'#c080ff',8,3);}
+  }
+  resolveP(p,level.platforms);
+  p.trail.unshift({x:p.x+p.w/2,y:p.y+p.h/2}); if(p.trail.length>12)p.trail.pop();
+  // spikes
+  level.spikes&&level.spikes.forEach(s=>{for(let k=0;k<s.count;k++)if(OVR(p.x+2,p.y+4,p.w-4,p.h-4,s.x+k*16,s.y-14,14,14))killP();});
+  // enemies
+  enemies.forEach(en=>{
+    en.x+=en.speed*en.dir;if(en.x>en.startX+en.range||en.x<en.startX-en.range)en.dir*=-1;
+    if(OVR(p.x+2,p.y+2,p.w-4,p.h-4,en.x,en.y,en.w,en.h)){
+      if(p.vy>1&&p.y+p.h<en.y+12){spawnP(en.x+en.w/2,en.y,'#ff6060',16,5);en.x=-9999;en.y=-9999;p.vy=JF*.7;}
+      else killP();
+    }
+  });
+  if(p.y>800)killP();
+  const g=level.goal;
+  if(OVR(p.x,p.y,p.w,p.h,g.x,g.y,30,30)){gameState='win';stateTimer=90;spawnP(g.x+15,g.y+15,'#ffe060',40,6);spawnP(g.x+15,g.y+15,'#fff',20,8);}
+  updCam(p); updP();
+}
+
+function killP(){
+  if(player.dead)return; player.dead=true; deaths++; deathsEl.textContent=deaths;
+  screenShake=14; spawnP(player.x+player.w/2,player.y+player.h/2,'#ff3060',30,6);
+  spawnP(player.x+player.w/2,player.y+player.h/2,'#ff8040',15,4);
+  gameState='dead'; stateTimer=60;
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  DRAW
+// ═══════════════════════════════════════════════════════════════
+function drawTitle(){
+  const t=titleAnim;
+  const g=ctx.createLinearGradient(0,0,0,H);g.addColorStop(0,'#000008');g.addColorStop(1,'#08001a');
+  ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
+  for(let i=0;i<130;i++){ctx.globalAlpha=(0.4+0.6*Math.abs(Math.sin(t*.02+i)))*.8;ctx.fillStyle='#fff';ctx.fillRect((i*397)%W,(i*251)%H,i%3===0?2:1,i%3===0?2:1);}
+  ctx.globalAlpha=1;
+  [{x:50,y:355,w:130},{x:240,y:315,w:100},{x:410,y:278,w:85},{x:565,y:325,w:110},{x:680,y:268,w:75}].forEach((fl,i)=>{
+    const bob=Math.sin(t*.03+i*1.2)*6;
+    ctx.fillStyle='#2a1060';ctx.fillRect(fl.x,fl.y+bob+4,fl.w,16);
+    ctx.fillStyle='#4020a0';ctx.fillRect(fl.x,fl.y+bob+2,fl.w,14);
+    ctx.fillStyle='#8060d0';ctx.fillRect(fl.x,fl.y+bob,fl.w,4);
+  });
+  const pb=Math.sin(t*.03)*6,px=88,py=331+pb;
+  ctx.fillStyle='#9040ff';ctx.fillRect(px,py+6,18,18);
+  ctx.fillStyle='#b060ff';ctx.fillRect(px+2,py,14,10);
+  ctx.fillStyle='#e0c0ff';ctx.fillRect(px+4,py+2,10,5);
+  const glow=ctx.createRadialGradient(W/2,155,10,W/2,155,230);
+  glow.addColorStop(0,'rgba(120,40,255,0.28)');glow.addColorStop(1,'rgba(0,0,0,0)');
+  ctx.fillStyle=glow;ctx.fillRect(0,0,W,320);
+  ctx.textAlign='center';ctx.shadowColor='#a060ff';ctx.shadowBlur=35;
+  ctx.fillStyle='#d0a0ff';ctx.font='bold 82px Courier New';ctx.fillText('ABYSSAL',W/2,130);ctx.shadowBlur=0;
+  ctx.fillStyle='#6040a0';ctx.font='16px Courier New';ctx.fillText('A BRUTAL PLATFORMER',W/2,165);
+  ctx.globalAlpha=0.5+0.5*Math.sin(t*.06);
+  ctx.fillStyle='#c0a0ff';ctx.font='bold 20px Courier New';
+  ctx.fillText(titleMusicStarted?'— PRESS ANY KEY TO PLAY —':'— PRESS ANY KEY FOR MUSIC —',W/2,240);ctx.globalAlpha=1;
+  ctx.fillStyle='#402060';ctx.font='12px Courier New';
+  ctx.fillText('ARROWS/WASD  ·  JUMP: SPACE/W/UP  ·  DOUBLE JUMP  ·  WALL JUMP',W/2,440);
+  const items=[{col:'#8060d0',label:'SOLID'},{col:'#d09040',label:'CRUMBLE'},{col:'#40d0a0',label:'BOUNCE'},{col:'#60a0e0',label:'MOVING'},{col:'#ff6060',label:'DANGER'}];
+  let lx=W/2-items.length*76/2;
+  items.forEach(it=>{ctx.fillStyle=it.col;ctx.fillRect(lx,470,14,10);ctx.fillStyle='#504060';ctx.font='10px Courier New';ctx.textAlign='left';ctx.fillText(it.label,lx+18,479);lx+=80;});
+  ctx.textAlign='center';
+  // "10 LEVELS" badge
+  ctx.fillStyle='rgba(80,20,160,0.7)';ctx.beginPath();ctx.roundRect(W/2-70,195,140,30,6);ctx.fill();
+  ctx.fillStyle='#e0c0ff';ctx.font='bold 13px Courier New';ctx.fillText('10 BRUTAL LEVELS',W/2,215);
+}
+
+function draw(){
+  if(gameState==='title'){drawTitle();return;}
+  const sx=screenShake>0?(Math.random()-.5)*screenShake:0,sy=screenShake>0?(Math.random()-.5)*screenShake:0;
+  ctx.save();ctx.translate(-cam.x+sx,-cam.y+sy);
+  const gr=ctx.createLinearGradient(cam.x,cam.y,cam.x,cam.y+H);
+  gr.addColorStop(0,level.bg[0]);gr.addColorStop(1,level.bg[1]);
+  ctx.fillStyle=gr;ctx.fillRect(cam.x,cam.y,W,H);
+  ctx.fillStyle='#ffffff18';
+  for(let i=0;i<60;i++)ctx.fillRect(((i*317+cam.x*.1)%W)+cam.x,((i*213+cam.y*.08)%H)+cam.y,1,1);
+  const COLS={solid:['#2a1060','#4020a0','#8060d0'],crumble:['#603010','#a05020','#d09040'],bounce:['#104030','#208060','#40d0a0'],move:['#102050','#2040a0','#60a0e0']};
+  level.platforms.forEach((pl,i)=>{
+    if(pl.type==='crumble'&&crumbles[i]?.state==='fallen')return;
+    const shk=(pl.type==='crumble'&&crumbles[i]?.state==='shaking')?(Math.random()-.5)*3:0;
+    const[dk,md,lt]=COLS[pl.type]||COLS.solid;
+    ctx.fillStyle=dk;ctx.fillRect(pl.x+shk,pl.y+4,pl.w,pl.h);
+    ctx.fillStyle=md;ctx.fillRect(pl.x+shk,pl.y+2,pl.w,pl.h-2);
+    ctx.fillStyle=lt;ctx.fillRect(pl.x+shk,pl.y,pl.w,4);
+    if(pl.type==='crumble'&&crumbles[i]?.state==='shaking'){ctx.strokeStyle='#ff8040';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(pl.x+pl.w*.3+shk,pl.y);ctx.lineTo(pl.x+pl.w*.4+shk,pl.y+pl.h);ctx.stroke();ctx.beginPath();ctx.moveTo(pl.x+pl.w*.6+shk,pl.y);ctx.lineTo(pl.x+pl.w*.7+shk,pl.y+pl.h);ctx.stroke();}
+    if(pl.type==='bounce'){ctx.fillStyle='#80ffcc';ctx.font='bold 9px Courier New';ctx.textAlign='center';ctx.fillText('▲▲',pl.x+pl.w/2,pl.y-2);}
+  });
+  level.spikes&&level.spikes.forEach(s=>{for(let k=0;k<s.count;k++){const sx2=s.x+k*16;ctx.fillStyle='#ff304080';ctx.strokeStyle='#ff6060';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(sx2,s.y);ctx.lineTo(sx2+7,s.y-14);ctx.lineTo(sx2+14,s.y);ctx.closePath();ctx.fill();ctx.stroke();}});
+  enemies.forEach(en=>{if(en.x<-100)return;ctx.fillStyle='#c02020';ctx.fillRect(en.x,en.y+4,en.w,en.h-4);ctx.fillStyle='#ff4040';ctx.fillRect(en.x+2,en.y+2,en.w-4,10);ctx.fillStyle='#fff';ctx.fillRect(en.x+3,en.y+4,4,4);ctx.fillRect(en.x+en.w-7,en.y+4,4,4);ctx.fillStyle='#000';ctx.fillRect(en.x+4,en.y+5,2,2);ctx.fillRect(en.x+en.w-6,en.y+5,2,2);});
+  const gg=level.goal,gt=Date.now()/800;
+  for(let r=3;r>=0;r--){ctx.strokeStyle=`rgba(255,220,60,${.15+r*.1})`;ctx.lineWidth=2;ctx.beginPath();ctx.arc(gg.x+15,gg.y+15,15+r*5+Math.sin(gt+r)*3,0,Math.PI*2);ctx.stroke();}
+  ctx.fillStyle='#ffe060';ctx.font='bold 20px Courier New';ctx.textAlign='center';ctx.fillText('★',gg.x+15,gg.y+22);
+  player.trail.forEach((pt,i)=>{ctx.globalAlpha=(1-i/player.trail.length)*.3;ctx.fillStyle='#a060ff';const sz=player.w*(1-i/player.trail.length)*.6;ctx.fillRect(pt.x-sz/2,pt.y-sz/2,sz,sz);});ctx.globalAlpha=1;
+  if(!player.dead){
+    const p=player;
+    const grd=ctx.createRadialGradient(p.x+p.w/2,p.y+p.h/2,2,p.x+p.w/2,p.y+p.h/2,20);
+    grd.addColorStop(0,'rgba(160,80,255,0.3)');grd.addColorStop(1,'rgba(0,0,0,0)');
+    ctx.fillStyle=grd;ctx.fillRect(p.x-10,p.y-10,p.w+20,p.h+20);
+    ctx.fillStyle='#9040ff';ctx.fillRect(p.x,p.y+6,p.w,p.h-6);
+    ctx.fillStyle='#b060ff';ctx.fillRect(p.x+2,p.y,p.w-4,10);
+    ctx.fillStyle='#e0c0ff';ctx.fillRect(p.x+4,p.y+2,p.w-8,5);
+    const lo=p.onGround?Math.abs(Math.sin(Date.now()/150))*4:0;
+    ctx.fillStyle='#6020c0';ctx.fillRect(p.x+2,p.y+p.h-6,5,6+lo);ctx.fillRect(p.x+p.w-7,p.y+p.h-6,5,6);
+  }
+  drwP();ctx.restore();
+  if(gameState==='dead'){ctx.fillStyle='rgba(180,0,40,0.55)';ctx.fillRect(0,0,W,H);ctx.fillStyle='#ff4060';ctx.font='bold 48px Courier New';ctx.textAlign='center';ctx.fillText('YOU DIED',W/2,H/2-20);ctx.fillStyle='#ff8090';ctx.font='18px Courier New';ctx.fillText('respawning...',W/2,H/2+20);}
+  if(gameState==='win'){ctx.fillStyle='rgba(20,60,0,0.6)';ctx.fillRect(0,0,W,H);ctx.fillStyle='#a0ff60';ctx.font='bold 44px Courier New';ctx.textAlign='center';ctx.fillText('LEVEL CLEAR',W/2,H/2-20);ctx.fillStyle='#d0ff90';ctx.font='18px Courier New';ctx.fillText(currentLevel+1<(levels?.length||10)?'next level...':'you made it...',W/2,H/2+20);}
+  if(gameState==='complete'){
+    const g2=ctx.createLinearGradient(0,0,0,H);g2.addColorStop(0,'#000010');g2.addColorStop(1,'#100020');
+    ctx.fillStyle=g2;ctx.fillRect(0,0,W,H);ctx.shadowColor='#ffe060';ctx.shadowBlur=40;
+    ctx.fillStyle='#ffe060';ctx.font='bold 64px Courier New';ctx.textAlign='center';ctx.fillText('YOU WIN',W/2,H/2-50);ctx.shadowBlur=0;
+    ctx.fillStyle='#c0a0ff';ctx.font='22px Courier New';ctx.fillText(`Total Deaths: ${deaths}`,W/2,H/2+10);
+    const rank=deaths<15?'S — FLAWLESS':deaths<35?'A — SKILLED':deaths<70?'B — PERSISTENT':deaths<120?'C — STUBBORN':'D — NEVER GIVE UP';
+    ctx.fillStyle='#806090';ctx.font='16px Courier New';ctx.fillText(`Rank: ${rank}`,W/2,H/2+45);
+    ctx.fillStyle='#402050';ctx.font='13px Courier New';ctx.fillText('Refresh to play again',W/2,H/2+82);
+  }
+  if(gameState==='playing'||gameState==='dead'){
+    ctx.fillStyle='#40206080';ctx.font='11px Courier New';ctx.textAlign='left';
+    ctx.fillText(`LEVEL ${currentLevel+1}/10: ${level.name}`,10,20);
+    for(let j=0;j<2;j++){
+      ctx.fillStyle=j<player.jumpsLeft?'#a060ff':'#201030';ctx.fillRect(10+j*14,H-20,10,8);
+      ctx.strokeStyle='#402060';ctx.lineWidth=1;ctx.strokeRect(10+j*14,H-20,10,8);
+    }
+  }
+}
+
+function loop(){update();draw();requestAnimationFrame(loop);}
+loop();
+</script>
+</body>
+</html>
